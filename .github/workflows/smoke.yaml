@@ -1,0 +1,67 @@
+name: Smoke
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write   # needed for removing requested reviewers and commenting
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fail early if required secret/var are missing
+      - name: Validate required secret/var
+        env:
+          GRADING_USER: ${{ vars.GRADING_USER }}      # repository variable
+          GRADING_KEY: ${{ secrets.GRADING_KEY }}    # repository secret
+        run: |
+          missing=0
+          [ -z "$GRADING_USER" ] && echo "::error::Missing repository variable GRADING_USER" && missing=1
+          [ -z "$GRADING_KEY"  ] && echo "::error::Missing repository secret GRADING_KEY" && missing=1
+          if [ "$missing" -eq 1 ]; then
+            echo "::error::Please add them in Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build (no tests)
+        run: mvn -B -q -DskipTests clean verify
+
+      - name: Run smoke tests
+        run: mvn -B -q -Dtest=DailyActivityControllerSmokeTest test
+
+      # --- Failure handling for PRs only ---
+      - name: Remove requested reviewers (on failure)
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr) return;
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.pulls.get({ owner, repo, pull_number: pr.number });
+            const users = (data.requested_reviewers || []).map(u => u.login);
+            if (users.length) {
+              await github.rest.pulls.removeRequestedReviewers({
+                owner, repo, pull_number: pr.number, reviewers: users
+              });
+            }
+
+      - name: Sticky smoke status (only on failure)
+        if: failure() && github.event_name == 'pull_request'
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: smoke-status
+          message: |
+            ❌ **Smoke failed** — please fix build/tests and push again.
+            See [Actions run #${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})

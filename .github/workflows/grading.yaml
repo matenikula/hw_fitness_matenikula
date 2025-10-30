@@ -1,0 +1,317 @@
+name: Grading
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [ review_requested ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  grading:
+    if: >
+      (github.event_name == 'workflow_dispatch' && github.actor == vars.GRADING_USER) ||
+      (github.event_name == 'pull_request' &&
+       github.event.action == 'review_requested' &&
+       github.event.requested_reviewer.login == vars.GRADING_USER)
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate required secret/var
+        env:
+          GRADING_USER: ${{ vars.GRADING_USER }}      # repository variable
+          GRADING_KEY: ${{ secrets.GRADING_KEY }}    # repository secret (PAT)
+        run: |
+          missing=0
+          [ -z "$GRADING_USER" ] && echo "::error::Missing repository variable GRADING_USER" && missing=1
+          [ -z "$GRADING_KEY"  ] && echo "::error::Missing repository secret GRADING_KEY" && missing=1
+          if [ "$missing" -eq 1 ]; then
+            echo "::error::Please add them in Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install yq (YAML CLI)
+        run: |
+          sudo curl -L https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Determine app name from application.yml/yaml
+        id: app
+        shell: bash
+        run: |
+          set -e
+          FILE=""
+          if   [ -f src/main/resources/application.yml  ]; then FILE=src/main/resources/application.yml;
+          elif [ -f src/main/resources/application.yaml ]; then FILE=src/main/resources/application.yaml;
+          fi
+          if [ -n "$FILE" ]; then
+            NAME=$(yq '.spring.application.name' "$FILE" 2>/dev/null || true)
+          fi
+          NAME=${NAME:-hw-fitness}
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+          echo "Detected app name: $NAME"
+
+      - name: Checkout grader repo (read-only via PAT suffix)
+        uses: actions/checkout@v4
+        with:
+          repository: nitrograder/hw-grader
+          path: grader
+          token: ${{ format('github_pat_{0}', secrets.GRADING_KEY) }}
+
+      - name: Inject functional test
+        shell: bash
+        run: |
+          set -e
+          APP="${{ steps.app.outputs.name }}"
+          if [ -f "grader/$APP/src/test/java/hu/nitrowise/hwfitness/DailyActivityControllerFunctionalTest.java" ]; then
+            rsync -a "grader/$APP/src/test/java/" "src/test/java/"
+          elif [ -f "grader/$APP/DailyActivityControllerFunctionalTest.java" ]; then
+            mkdir -p src/test/java/hu/nitrowise/hwfitness
+            cp "grader/$APP/DailyActivityControllerFunctionalTest.java" \
+               "src/test/java/hu/nitrowise/hwfitness/DailyActivityControllerFunctionalTest.java"
+          else
+            echo "::error::Could not find functional test for app '$APP' in nitrograder/hw-grader"
+            exit 1
+          fi
+
+      - name: Run functional (+style) test
+        run: mvn -B -q -Dtest=DailyActivityControllerFunctionalTest -DfailIfNoTests=false test || true
+
+      - name: Build grading summary (per-test + percentages)
+        if: always()
+        id: report
+        run: |
+          body="(No test report found.)"
+          if compgen -G "target/surefire-reports/*.xml" > /dev/null; then
+            body=$(python <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = glob.glob('target/surefire-reports/*.xml')
+          tests = []
+          for f in files:
+            try: root = ET.parse(f).getroot()
+            except Exception: continue
+            for case in root.iter('testcase'):
+              cls = case.get('classname',''); name = case.get('name','')
+              status = 'pass'; detail = ''
+              if case.find('failure') is not None:
+                status = 'fail'; detail = (case.find('failure').get('message') or '').strip()
+              elif case.find('error') is not None:
+                status = 'error'; detail = (case.find('error').get('message') or '').strip()
+              elif case.find('skipped') is not None:
+                status = 'skipped'
+              tests.append({'cls':cls,'name':name,'status':status,'detail':detail})
+          def bucket(t):
+            c=t['cls']
+            if '$Style' in c or '.Style' in c: return 'Style'
+            if '$Functional' in c or '.Functional' in c: return 'Functional'
+            return 'Other'
+          buckets={'Functional':[],'Style':[],'Other':[]}
+          for t in tests: buckets[bucket(t)].append(t)
+          def summarize(items):
+            total=len(items); passed=sum(1 for t in items if t['status']=='pass')
+            failed=sum(1 for t in items if t['status']=='fail')
+            errored=sum(1 for t in items if t['status']=='error')
+            skipped=sum(1 for t in items if t['status']=='skipped')
+            pct=(passed/total*100.0) if total else 0.0
+            return total,passed,failed,errored,skipped,pct
+          def lines_for(label,items):
+            total,passed,failed,errored,skipped,pct=summarize(items)
+            out=[f"**{label}: {passed}/{total} ({pct:.1f}%)**  — ✅ pass: {passed}  |  ⚠️ fail: {failed}  |  ❌ error: {errored}"+(f"  |  ⏭️ skipped: {skipped}" if skipped else "")]
+            for t in items:
+              icon={'pass':'✅','fail':'⚠️','error':'❌','skipped':'⏭️'}[t['status']]
+              name = t['name']
+              if t['status']=='pass': out.append(f"- {icon} {name}")
+              else:
+                detail=(t['detail'] or '').replace('\n',' ')
+                if len(detail)>180: detail=detail[:177]+'...'
+                out.append(f"- {icon} {name}"+(f"  \n  ↳ {detail}" if detail else ""))
+            return out
+          all_total=len(tests); all_pass=sum(1 for t in tests if t['status']=='pass')
+          all_pct=(all_pass/all_total*100.0) if all_total else 0.0
+          md=[]; md+=lines_for('Functional',buckets['Functional']); md.append('')
+          md+=lines_for('Style',buckets['Style']); md.append('')
+          md.append(f"**All: {all_pass}/{all_total} ({all_pct:.1f}%)**")
+          print("\n".join(md))
+          PY
+            )
+          fi
+          {
+            echo "body<<EOF"
+            echo "$body"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Emit AI prompt (copy & paste)
+        if: always()
+        id: ai-prompt
+        shell: bash
+        env:
+          REPORT_BODY: ${{ steps.report.outputs.body }}
+        run: |
+          set -euo pipefail
+
+          # Determine base for diff: PR base → main → master → previous commit
+          CAND="${{ github.base_ref }}"
+          BASE=""
+          for b in "$CAND" main master; do
+            [ -n "$b" ] || continue
+            if git ls-remote --exit-code --heads origin "$b" >/dev/null 2>&1; then BASE="$b"; break; fi
+          done
+          if [ -n "${BASE:-}" ]; then
+            git fetch origin "$BASE" --depth=1 || true
+            DIFF="$(git diff --unified=0 --no-color "origin/$BASE"...HEAD || true)"
+          else
+            DIFF="$(git diff --unified=0 --no-color HEAD~1...HEAD || true)"
+          fi
+          [ -n "$DIFF" ] || DIFF="(No diff against base branch detected)"
+
+          # Build message file safely using environment variable
+          {
+            echo '### AI Evaluation Prompt'
+            echo 'You may paste this prompt into an AI tool for an optional evaluation, but a manual review by the grading user is still required.'
+            echo '```'
+            echo "Act as a strict senior Java reviewer for a take-home exercise."
+            echo "- Functional tests ensure correctness; the bias test may be ignored."
+            echo "- Style tests determine seniority (Junior 1/2/3, Medior 1/2/3 (if all good, it is not surely a Senior yet))."
+            echo "- Write a short evaluation summary (3–4 lines or bullets) of functionality vs. style maturity, with examples of strengths/weaknesses."
+            echo "- Provide final scores: /100 points, seniority interval, and confidence (Low/Medium/High)."
+            echo ""
+            echo "OUTPUT FORMAT"
+            echo "<Summary, (3-4 bullets or lines of evaluation)>"
+            echo "**Scores:** <points>/100, <seniority or interval>"
+            echo "**Evaluation certainty:** <Low/Medium/High>"
+            echo ""
+            echo "---"
+            echo ""
+            echo "Diff:"
+            printf '%s\n' "$DIFF"
+            echo ""
+            echo "Test results:"
+            printf '%s\n' "$REPORT_BODY"
+            echo '```'
+          } > ai_prompt.txt
+
+          # Show in job summary and expose as step output
+          cat ai_prompt.txt >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "message<<EOF"
+            cat ai_prompt.txt
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Get PR number for current branch
+        if: always()
+        id: pr
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          result-encoding: string
+          script: |
+            const branch = process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME;
+            const { owner, repo } = context.repo;
+            const { data: prs } = await github.rest.pulls.list({
+              owner,
+              repo,
+              head: `${owner}:${branch}`,
+              state: 'open'
+            });
+            if (prs.length === 0) {
+              core.setFailed(`No open pull request found for branch '${branch}'`);
+            } else {
+              return prs[0].number;
+            }
+
+      - name: Build compact grading summary
+        if: always()
+        id: summary
+        run: |
+          body="(No test report found.)"
+          if compgen -G "target/surefire-reports/*.xml" > /dev/null; then
+            body=$(python <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = glob.glob('target/surefire-reports/*.xml')
+          tests=[]
+          for f in files:
+            try: root = ET.parse(f).getroot()
+            except Exception: continue
+            for case in root.iter('testcase'):
+              cls = case.get('classname',''); name = case.get('name','')
+              status='pass'
+              if case.find('failure') is not None: status='fail'
+              elif case.find('error') is not None: status='error'
+              elif case.find('skipped') is not None: status='skipped'
+              tests.append((cls,name,status))
+
+          def bucket(cls):
+            if '$Style' in cls or '.Style' in cls: return 'Style'
+            if '$Functional' in cls or '.Functional' in cls: return 'Functional'
+            return 'Other'
+
+          buckets={'Functional':[],'Style':[],'Other':[]}
+          for cls,name,status in tests:
+            buckets[bucket(cls)].append((name,status))
+
+          def summarize(items):
+            total=len(items)
+            passed=sum(1 for _,s in items if s=='pass')
+            pct=(passed/total*100.0) if total else 0.0
+            return total,passed,pct
+
+          f_tot,f_pass,f_pct = summarize(buckets['Functional'])
+          s_tot,s_pass,s_pct = summarize(buckets['Style'])
+          a_tot = len(tests); a_pass = sum(1 for _,_,s in tests if s=='pass')
+          a_pct=(a_pass/a_tot*100.0) if a_tot else 0.0
+
+          print(f"**Functional:** {f_pass}/{f_tot} ({f_pct:.1f}%)")
+          print(f"**Style:** {s_pass}/{s_tot} ({s_pct:.1f}%)")
+          print(f"**All:** {a_pass}/{a_tot} ({a_pct:.1f}%)")
+          PY
+            )
+          fi
+          {
+            echo "body<<EOF"
+            echo "$body"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Post PR review (always comment)
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            await github.rest.pulls.createReview({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: ${{ steps.pr.outputs.result }},
+              event: 'COMMENT',
+              body: `${{ steps.summary.outputs.body }}`
+            })
+
+      - name: Comment grading results
+        if: always()
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: grading-results
+          number: ${{ steps.pr.outputs.result }}
+          message: ${{ steps.report.outputs.body }}
+
+  not-authorized:
+    if: ${{ github.actor != vars.GRADING_USER }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::User '${{ github.actor }}' is not allowed to run this workflow."

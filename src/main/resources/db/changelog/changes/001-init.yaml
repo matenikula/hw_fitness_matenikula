@@ -1,0 +1,24 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001
+      author: nitrowise
+      changes:
+        - createTable:
+            tableName: daily_activity
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+              - column:
+                  name: activity_date
+                  type: DATE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: steps
+                  type: INT
+                  constraints:
+                    nullable: false
