@@ -16,4 +16,5 @@ public class DailyActivityDto {
     private Long id;
     private LocalDate day;
     private Integer steps;
+    private Integer calories;
 }

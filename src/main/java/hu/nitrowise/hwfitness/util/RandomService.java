@@ -102,4 +102,23 @@ public class RandomService {
         }
         return randomGenerator.nextDouble() < probability;
     }
+
+    /**
+     * Returns the next pseudorandom, Gaussian (normally) distributed double value
+     * with mean of 0.0 and standard deviation of 1.0.
+     *
+     * <p>
+     * The values returned follow the standard normal distribution:
+     * most generated values are close to 0.0, while values further from
+     * zero occur less frequently according to the bell curve. This makes it
+     * useful for generating natural-looking random variations around a mean,
+     * such as biased activity data or measurement noise.
+     * <p>
+     *
+     * @return a random double value following a standard normal distribution
+     *         (mean 0.0, standard deviation 1.0)
+     */
+    public double nextGaussian() {
+        return randomGenerator.nextGaussian();
+    }
 }

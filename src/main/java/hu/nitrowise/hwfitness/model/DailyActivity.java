@@ -30,4 +30,7 @@ public class DailyActivity {
 
     @Column(name = "steps", nullable = false)
     private Integer steps;
+
+    @Column(name = "calories", nullable = false)
+    private Integer calories;
 }
