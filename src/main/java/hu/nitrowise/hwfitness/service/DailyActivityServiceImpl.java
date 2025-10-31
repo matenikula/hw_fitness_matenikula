@@ -1,14 +1,5 @@
 package hu.nitrowise.hwfitness.service;
 
-import java.time.Clock;
-import java.time.LocalDate;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-
-import hu.nitrowise.hwfitness.util.StatsUtils;
-import org.springframework.stereotype.Service;
-
 import hu.nitrowise.hwfitness.dto.DailyActivityDto;
 import hu.nitrowise.hwfitness.dto.LastWeekSummaryDto;
 import hu.nitrowise.hwfitness.dto.SummaryDto;
@@ -16,8 +7,17 @@ import hu.nitrowise.hwfitness.mapper.DailyActivityMapper;
 import hu.nitrowise.hwfitness.model.DailyActivity;
 import hu.nitrowise.hwfitness.repository.DailyActivityRepository;
 import hu.nitrowise.hwfitness.util.RandomService;
+import hu.nitrowise.hwfitness.util.StatsUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 import static java.lang.Math.clamp;
 
@@ -40,6 +40,7 @@ public class DailyActivityServiceImpl implements DailyActivityService {
     private final DailyActivityMapper mapper;
     private final Clock clock;
 
+    @Transactional
     @Override
     public List<DailyActivityDto> generate(int days) {
         try {
@@ -121,11 +122,6 @@ public class DailyActivityServiceImpl implements DailyActivityService {
 
     @Override
     public SummaryDto getSummary() {
-        // Use repository aggregation queries to avoid pulling all rows into memory
-        Integer minSteps = repository.findMinSteps().orElse(0);
-        Integer maxSteps = repository.findMaxSteps().orElse(0);
-        Double avgSteps = repository.findAvgSteps().orElse(0.0);
-
-        return new SummaryDto(minSteps, maxSteps, avgSteps);
+        return repository.getSummary();
     }
 }
