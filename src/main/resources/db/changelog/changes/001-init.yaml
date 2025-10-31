@@ -22,15 +22,3 @@ databaseChangeLog:
                   type: INT
                   constraints:
                     nullable: false
-  - changeSet:
-      id: 002
-      author: mate.nikula
-      changes:
-        - addColumn:
-            tableName: daily_activity
-            columns:
-              - column:
-                  name: calories
-                  type: INT
-
-

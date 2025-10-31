@@ -1,0 +1,12 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-backfill-calories
+      author: nitrowise
+      changes:
+        - update:
+            tableName: daily_activity
+            columns:
+              - column:
+                  name: calories
+                  value: 0
+            where: "calories IS NULL"

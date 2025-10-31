@@ -1,0 +1,13 @@
+databaseChangeLog:
+  - changeSet:
+      id: 004-make-calories-not-null
+      author: nitrowise
+      changes:
+        - modifyDataType:
+            tableName: daily_activity
+            columnName: calories
+            newDataType: INT
+        - addNotNullConstraint:
+            tableName: daily_activity
+            columnName: calories
+            columnDataType: INT
