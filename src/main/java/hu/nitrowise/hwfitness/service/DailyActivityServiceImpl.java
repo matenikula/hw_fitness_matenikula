@@ -122,6 +122,10 @@ public class DailyActivityServiceImpl implements DailyActivityService {
 
     @Override
     public SummaryDto getSummary() {
-        return repository.getSummary();
+        SummaryDto summary = repository.getSummary();
+        if (summary.getAvgSteps() == null) {
+            summary.setAvgSteps(0.0);
+        }
+        return summary;
     }
 }

@@ -20,8 +20,8 @@ public interface DailyActivityRepository extends JpaRepository<DailyActivity, Lo
 
     @Query("""
             SELECT new hu.nitrowise.hwfitness.dto.SummaryDto(
-                MIN(d.steps),
-                MAX(d.steps),
+                COALESCE(MIN(d.steps), 0),
+                COALESCE(MAX(d.steps), 0),
                 AVG(d.steps)
             )
             FROM DailyActivity d
