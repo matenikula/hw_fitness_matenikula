@@ -17,7 +17,16 @@ public class StatsUtils {
      * @return median value, or 0 if list is empty
      */
     public static double median(List<Double> values) {
-        // TODO: implement the method
-        return 0.0;
+        if (values == null || values.isEmpty()) {
+            return 0.0;
+        }
+        values = values.stream().sorted().toList();
+        int size = values.size();
+        int middle = size / 2;
+        if (size % 2 == 1) {
+            return values.get(middle);
+        } else {
+            return (values.get(middle - 1) + values.get(middle)) / 2.0;
+        }
     }
 }

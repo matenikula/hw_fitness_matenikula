@@ -102,4 +102,14 @@ public class RandomService {
         }
         return randomGenerator.nextDouble() < probability;
     }
+
+    /**
+     * Returns the next pseudorandom, Gaussian (normally) distributed double value
+     * with mean 0.0 and standard deviation 1.0.
+     *
+     * @return a random double drawn from the standard normal distribution.
+     */
+    public double nextGaussian() {
+        return randomGenerator.nextGaussian();
+    }
 }

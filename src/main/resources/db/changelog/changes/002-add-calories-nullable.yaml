@@ -1,0 +1,13 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002
+      author: nitrowise
+      changes:
+        - addColumn:
+            tableName: daily_activity
+            columns:
+              - column:
+                  name: calories
+                  type: INT
+                  constraints:
+                    nullable: true
